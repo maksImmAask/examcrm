@@ -16,7 +16,7 @@ from ..models import (
     ExamAssignment,
 )
 
-
+from apps.audit.services import log_action
 class ExamPublicationError(Exception):
     pass
 
@@ -179,7 +179,7 @@ def validate_exam_for_publication(exam):
 
 
 @transaction.atomic
-def publish_exam(exam_id, user=None):
+def publish_exam(exam_id, user=None, request=None):
     try:
         exam = (
             Exam.objects
@@ -289,5 +289,21 @@ def publish_exam(exam_id, user=None):
     exam.status = Exam.Status.PUBLISHED
     exam.published_at = published_at
     exam.save(update_fields=["status", "published_at", "updated_at"])
+
+    log_action(
+        action="exam.published",
+        instance=exam,
+        user=user,
+        request=request,
+        old_data={
+            "status": Exam.Status.DRAFT,
+        },
+        new_data={
+            "status": Exam.Status.PUBLISHED,
+            "publication_id": str(publication.id),
+            "assigned_students": len(student_ids),
+            "published_at": published_at.isoformat(),
+        },
+    )
 
     return publication

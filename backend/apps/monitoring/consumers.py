@@ -1,8 +1,15 @@
-﻿from channels.db import database_sync_to_async
+﻿
+from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.utils import timezone
 
 from apps.attempts.models import Attempt
-
+from apps.exams.models import Exam
+from .presence import (
+    register_presence,
+    refresh_presence,
+    remove_presence,
+)
 
 class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
 
@@ -10,6 +17,10 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
         user = self.scope.get("user")
 
         if not user or not user.is_authenticated:
+            await self.close(code=4401)
+            return
+
+        if not user.is_active:
             await self.close(code=4401)
             return
 
@@ -43,15 +54,32 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
 
         await self.accept()
 
+        if self.role == "student":
+            self.student_id = user.id
+            self.presence_registered = True
+
+            await database_sync_to_async(register_presence)(
+                self.exam_id,
+                self.student_id,
+                self.channel_name,
+            )
+
         await self.send_json({
             "type": "connection.ready",
             "attempt_id": self.attempt_id,
             "exam_id": self.exam_id,
             "role": self.role,
             "event_version": access["event_version"],
+            "server_time": timezone.now().isoformat(),
         })
 
     async def disconnect(self, close_code):
+        if getattr(self, "presence_registered", False):
+            await database_sync_to_async(remove_presence)(
+                self.exam_id,
+                self.student_id,
+                self.channel_name,
+            )
         if hasattr(self, "attempt_group"):
             await self.channel_layer.group_discard(
                 self.attempt_group,
@@ -66,9 +94,15 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
 
     async def receive_json(self, content, **kwargs):
         if content.get("type") == "ping":
+            if getattr(self, "presence_registered", False):
+                await database_sync_to_async(refresh_presence)(
+                    self.exam_id,
+                    self.student_id,
+                    self.channel_name,
+                )
+
             await self.send_json({"type": "pong"})
             return
-
         await self.send_json({
             "type": "error",
             "code": "unsupported_event",
@@ -98,11 +132,9 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
         if role == "student":
             if attempt.assignment.student_id != user_id:
                 return None
-
         elif role == "teacher":
             if exam.owner_id != user_id:
                 return None
-
         elif role != "admin":
             return None
 
@@ -111,4 +143,88 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
             "exam_id": str(exam.id),
             "role": role,
             "event_version": attempt.event_version,
+        }
+
+
+class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
+
+    async def connect(self):
+        user = self.scope.get("user")
+
+        if not user or not user.is_authenticated:
+            await self.close(code=4401)
+            return
+
+        if not user.is_active:
+            await self.close(code=4401)
+            return
+
+        exam_access = await self.get_exam_access(
+            self.scope["url_route"]["kwargs"]["exam_id"],
+            user.id,
+            user.role,
+        )
+
+        if not exam_access:
+            await self.close(code=4403)
+            return
+
+        self.exam_id = exam_access["exam_id"]
+        self.exam_group = f"exam_{self.exam_id}"
+
+        await self.channel_layer.group_add(
+            self.exam_group,
+            self.channel_name,
+        )
+
+        await self.accept()
+
+        await self.send_json({
+            "type": "connection.ready",
+            "exam_id": self.exam_id,
+            "role": user.role,
+            "server_time": timezone.now().isoformat(),
+        })
+
+    async def disconnect(self, close_code):
+        if hasattr(self, "exam_group"):
+            await self.channel_layer.group_discard(
+                self.exam_group,
+                self.channel_name,
+            )
+
+    async def receive_json(self, content, **kwargs):
+        if content.get("type") == "ping":
+            await self.send_json({
+                "type": "pong",
+                "server_time": timezone.now().isoformat(),
+            })
+            return
+
+        await self.send_json({
+            "type": "error",
+            "code": "unsupported_event",
+        })
+
+    async def monitoring_event(self, event):
+        await self.send_json(event["payload"])
+
+    @database_sync_to_async
+    def get_exam_access(self, exam_id, user_id, role):
+        try:
+            exam = Exam.objects.only(
+                "id",
+                "owner_id",
+            ).get(pk=exam_id)
+        except (Exam.DoesNotExist, ValueError, TypeError):
+            return None
+
+        if role == "teacher":
+            if exam.owner_id != user_id:
+                return None
+        elif role != "admin":
+            return None
+
+        return {
+            "exam_id": str(exam.id),
         }

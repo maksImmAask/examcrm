@@ -1,9 +1,12 @@
+﻿
+from django.db import transaction
+from django.utils import timezone
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import APIException, PermissionDenied
-from django.utils import timezone
+
 from .models import Attempt
 from .services import (
     AttemptFlowError,
@@ -14,8 +17,7 @@ from .services import (
     submit_attempt,
     finalize_attempt_locked,
 )
-from django.db import transaction
-from django.utils import timezone
+
 
 class AttemptFlowAPIException(APIException):
 
@@ -33,11 +35,11 @@ class StudentAttemptAPIView(APIView):
 
     def check_student(self, request):
         if not request.user.is_active:
-            raise PermissionDenied("Аккаунт неактивен.")
+            raise PermissionDenied("Account is inactive.")
 
         if request.user.role != "student":
             raise PermissionDenied(
-                "Эта операция доступна только студентам."
+                "This operation is available only to students."
             )
 
 
@@ -94,15 +96,13 @@ class SaveAnswerView(StudentAttemptAPIView):
     def put(self, request, attempt_id, question_id):
         self.check_student(request)
 
-        idempotency_key = request.headers.get(
-            "Idempotency-Key"
-        )
+        idempotency_key = request.headers.get("Idempotency-Key")
 
         if not idempotency_key:
             return Response(
                 {
                     "code": "invalid_idempotency_key",
-                    "detail": "Передайте заголовок Idempotency-Key.",
+                    "detail": "Provide the Idempotency-Key header.",
                 },
                 status=400,
             )
@@ -111,7 +111,7 @@ class SaveAnswerView(StudentAttemptAPIView):
             return Response(
                 {
                     "code": "validation_error",
-                    "detail": "Поле value обязательно. Для очистки передайте null.",
+                    "detail": "The value field is required. Use null to clear an answer.",
                 },
                 status=400,
             )
@@ -120,7 +120,7 @@ class SaveAnswerView(StudentAttemptAPIView):
             return Response(
                 {
                     "code": "validation_error",
-                    "detail": "Поле base_revision обязательно.",
+                    "detail": "The base_revision field is required.",
                 },
                 status=400,
             )

@@ -235,4 +235,8 @@ CELERY_BEAT_SCHEDULE = {
             "batch_size": 200,
         },
     },
+    "sweep-stale-presence-every-15-seconds": {
+        "task": "apps.monitoring.tasks.sweep_stale_presence",
+        "schedule": 15.0,
+    },
 }

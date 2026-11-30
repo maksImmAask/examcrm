@@ -4,7 +4,7 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-
+from apps.audit.services import log_action
 from .models import (
     Exam,
     ExamPublication,
@@ -54,7 +54,17 @@ class ExamViewSet(viewsets.ModelViewSet):
         return ExamWriteSerializer
 
     def perform_create(self, serializer):
-        serializer.save()
+        exam = serializer.save()
+
+        log_action(
+            action="exam.created",
+            instance=exam,
+            request=self.request,
+            new_data={
+                "name": exam.name,
+                "status": exam.status,
+            },
+        )
 
     @action(
         detail=True,
@@ -68,6 +78,7 @@ class ExamViewSet(viewsets.ModelViewSet):
             publication = publish_exam(
                 exam_id=exam.pk,
                 user=request.user,
+                request=request,
             )
         except ExamPublicationError as exc:
             raise ValidationError(exc.args[0])

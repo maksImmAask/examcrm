@@ -521,3 +521,92 @@ class AttemptServiceTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
 
+    def test_attempt_started_audit_is_created_only_once(self):
+        from apps.audit.models import AuditLog
+
+        first_attempt, first_created = start_attempt(
+            self.exam.id,
+            self.student,
+        )
+        second_attempt, second_created = start_attempt(
+            self.exam.id,
+            self.student,
+        )
+
+        self.assertTrue(first_created)
+        self.assertFalse(second_created)
+        self.assertEqual(first_attempt.id, second_attempt.id)
+
+        logs = AuditLog.objects.filter(
+            action="attempt.started",
+            object_id=str(first_attempt.id),
+        )
+
+        self.assertEqual(logs.count(), 1)
+        self.assertEqual(logs.first().user, self.student)
+
+    def test_answer_saved_audit_is_created(self):
+        from apps.audit.models import AuditLog
+
+        attempt = self.create_attempt()
+
+        response, status_code = save_answer(
+            attempt_id=attempt.id,
+            question_id=self.question.id,
+            student=self.student,
+            value=str(self.correct_option.id),
+            base_revision=0,
+            idempotency_key=uuid.uuid4(),
+        )
+
+        self.assertEqual(status_code, 200)
+
+        log = AuditLog.objects.get(
+            action="answer.saved",
+            object_id=str(attempt.id),
+        )
+
+        self.assertEqual(log.user, self.student)
+        self.assertEqual(
+            log.new_data["question_id"],
+            str(self.question.id),
+        )
+        self.assertEqual(log.new_data["revision"], 1)
+
+    def test_attempt_finished_audit_is_created(self):
+        from apps.audit.models import AuditLog
+
+        attempt = self.create_attempt()
+
+        submit_attempt(attempt.id, self.student)
+
+        log = AuditLog.objects.get(
+            action="attempt.finished",
+            object_id=str(attempt.id),
+        )
+
+        self.assertEqual(log.user, self.student)
+        self.assertEqual(
+            log.old_data["status"],
+            Attempt.Status.IN_PROGRESS,
+        )
+        self.assertEqual(
+            log.new_data["status"],
+            Attempt.Status.SUBMITTED,
+        )
+
+    def test_repeated_submit_does_not_duplicate_audit(self):
+        from apps.audit.models import AuditLog
+
+        attempt = self.create_attempt()
+
+        submit_attempt(attempt.id, self.student)
+        submit_attempt(attempt.id, self.student)
+
+        logs = AuditLog.objects.filter(
+            action="attempt.finished",
+            object_id=str(attempt.id),
+        )
+
+        self.assertEqual(logs.count(), 1)
+

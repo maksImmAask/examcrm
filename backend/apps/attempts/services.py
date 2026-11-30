@@ -3,10 +3,10 @@ from datetime import timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-
+from apps.monitoring.events import schedule_attempt_event
 from apps.answers.models import Answer, IdempotencyRecord
 from apps.exams.models import ExamAssignment, PublishedOption
-
+from apps.audit.services import log_action
 from .models import Attempt
 
 
@@ -89,6 +89,20 @@ def start_attempt(exam_id, student):
             assignment=assignment
         )
         return attempt, False
+    log_action(
+        action="attempt.started",
+        instance=attempt,
+        user=student,
+        new_data={
+            "exam_id": str(exam_id),
+            "deadline_at": deadline_at.isoformat(),
+        },
+    )
+
+    schedule_attempt_event(
+        attempt.id,
+        "attempt.started",
+    )
 
     return attempt, True
 
@@ -113,6 +127,7 @@ def get_attempt_for_student(attempt_id, student, lock=False):
             "Попытка не найдена.",
             404,
         )
+
 
 def finalize_attempt_locked(attempt, now=None):
     if attempt.status != Attempt.Status.IN_PROGRESS:
@@ -147,6 +162,36 @@ def finalize_attempt_locked(attempt, now=None):
     from apps.grading.services import grade_submitted_attempt
 
     grade_submitted_attempt(attempt.id)
+    student = attempt.assignment.student
+
+    action = (
+        "attempt.timeout"
+        if finish_reason == Attempt.FinishReason.TIMEOUT
+        else "attempt.finished"
+    )
+
+    log_action(
+        action=action,
+        instance=attempt,
+        user=student,
+        old_data={
+            "status": Attempt.Status.IN_PROGRESS,
+        },
+        new_data={
+            "status": Attempt.Status.SUBMITTED,
+            "finish_reason": attempt.finish_reason,
+            "finished_at": attempt.finished_at.isoformat(),
+            "event_version": attempt.event_version,
+        },
+    )
+
+    schedule_attempt_event(
+        attempt.id,
+        "attempt.finished",
+        {
+            "finish_reason": attempt.finish_reason,
+        },
+    )
 
     return attempt
 
@@ -475,7 +520,23 @@ def save_answer(
             response_data=response_data,
             response_status=200,
         )
-
+        log_action(
+            action="answer.saved",
+            instance=attempt,
+            user=student,
+            new_data={
+                "question_id": str(question.id),
+                "revision": answer.revision,
+                "event_version": attempt.event_version,
+            },
+        )
+        schedule_attempt_event(
+            attempt.id,
+            "answer.saved",
+            {
+                "question_id": str(question.id),
+            },
+        )
         return response_data, 200
 
 

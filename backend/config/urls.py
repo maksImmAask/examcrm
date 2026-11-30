@@ -1,3 +1,4 @@
+
 from django.contrib import admin
 from django.urls import path, include
 
@@ -18,6 +19,8 @@ urlpatterns = [
     path("api/v1/", include("apps.attempts.urls")),
     path("api/v1/", include("apps.grading.urls")),
     path("api/v1/", include("apps.results.urls")),
+    path("api/v1/", include("apps.monitoring.urls")),
+    path("api/v1/", include("apps.audit.urls")),
 
     path(
         "api/schema/",
