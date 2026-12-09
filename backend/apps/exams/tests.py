@@ -281,3 +281,122 @@ class ExamCreationAuditAPITests(TestCase):
             audit_entry.new_data["status"],
             Exam.Status.DRAFT,
         )
+class ExamPublicationAPIAccessTests(TestCase):
+    def setUp(self):
+        from datetime import timedelta
+
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+
+        self.teacher = User.objects.create_user(
+            username="publication_api_teacher",
+            password="test-password",
+            role=User.Role.TEACHER,
+        )
+
+        self.other_teacher = User.objects.create_user(
+            username="publication_api_other_teacher",
+            password="test-password",
+            role=User.Role.TEACHER,
+        )
+
+        self.admin = User.objects.create_user(
+            username="publication_api_admin",
+            password="test-password",
+            role=User.Role.ADMIN,
+        )
+
+        self.now = timezone.now()
+
+        self.exam = Exam.objects.create(
+            owner=self.teacher,
+            name="API publication access test",
+            instructions="Test instructions",
+            opens_at=self.now + timedelta(hours=1),
+            closes_at=self.now + timedelta(days=1),
+            duration_minutes=60,
+            pass_percent=60,
+            status=Exam.Status.PUBLISHED,
+        )
+
+        self.publication = ExamPublication.objects.create(
+            exam=self.exam,
+            name=self.exam.name,
+            instructions=self.exam.instructions,
+            opens_at=self.exam.opens_at,
+            closes_at=self.exam.closes_at,
+            duration_minutes=self.exam.duration_minutes,
+            pass_percent=self.exam.pass_percent,
+        )
+
+        self.url = (
+            f"/api/v1/exam-publications/{self.publication.id}/"
+        )
+
+    def test_teacher_can_view_own_publication(self):
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            str(response.data["id"]),
+            str(self.publication.id),
+        )
+
+    def test_teacher_cannot_view_other_teacher_publication(self):
+        self.client.force_authenticate(user=self.other_teacher)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_admin_can_view_any_publication(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_teacher_publication_list_contains_only_own_publications(self):
+        from datetime import timedelta
+
+        other_exam = Exam.objects.create(
+            owner=self.other_teacher,
+            name="Other teacher exam",
+            instructions="Other instructions",
+            opens_at=self.now + timedelta(hours=1),
+            closes_at=self.now + timedelta(days=1),
+            duration_minutes=60,
+            pass_percent=60,
+            status=Exam.Status.PUBLISHED,
+        )
+
+        ExamPublication.objects.create(
+            exam=other_exam,
+            name=other_exam.name,
+            instructions=other_exam.instructions,
+            opens_at=other_exam.opens_at,
+            closes_at=other_exam.closes_at,
+            duration_minutes=60,
+            pass_percent=60,
+        )
+
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            "/api/v1/exam-publications/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        publication_ids = [
+            str(item["id"])
+            for item in response.data["results"]
+        ]
+
+        self.assertEqual(
+            publication_ids,
+            [str(self.publication.id)],
+        )

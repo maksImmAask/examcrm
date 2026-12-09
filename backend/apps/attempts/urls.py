@@ -6,8 +6,8 @@ from .views import (
     AttemptDetailView,
     SaveAnswerView,
     SubmitAttemptView,
+    StudentExamListView,
 )
-
 
 urlpatterns = [
     path(
@@ -29,5 +29,10 @@ urlpatterns = [
         "attempts/<uuid:attempt_id>/submit/",
         SubmitAttemptView.as_view(),
         name="attempt-submit",
+    ),
+    path(
+        "student/exams/",
+        StudentExamListView.as_view(),
+        name="student-exams",
     ),
 ]

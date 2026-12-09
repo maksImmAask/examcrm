@@ -1,17 +1,21 @@
-
 from django.db.models import Prefetch
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
+
 from apps.audit.services import log_action
+
 from .models import (
     Exam,
     ExamPublication,
     ExamGroup,
     ExamQuestion,
 )
-from .permissions import ExamPermission
+from .permissions import (
+    ExamPermission,
+    ExamPublicationPermission,
+)
 from .serializers import (
     ExamReadSerializer,
     ExamWriteSerializer,
@@ -96,7 +100,7 @@ class ExamViewSet(viewsets.ModelViewSet):
 
 class ExamPublicationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ExamPublicationSerializer
-    permission_classes = [ExamPermission]
+    permission_classes = [ExamPublicationPermission]
 
     def get_queryset(self):
         user = self.request.user

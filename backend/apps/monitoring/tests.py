@@ -206,3 +206,121 @@ class ExamMonitoringAPITests(APITestCase):
             response.data["statistics"]["not_started"],
             1,
         )
+    def test_monitoring_searches_students(self):
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"search": "Alex"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["students"]), 1)
+        self.assertEqual(
+            response.data["students"][0]["username"],
+            "student_one",
+        )
+
+    def test_monitoring_filters_by_status(self):
+        self.create_attempt(self.assignment_one)
+
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"status": Attempt.Status.IN_PROGRESS},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["students"]), 1)
+        self.assertEqual(
+            response.data["students"][0]["username"],
+            "student_one",
+        )
+
+    def test_monitoring_filters_not_started_students(self):
+        self.create_attempt(self.assignment_one)
+
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"status": "not_started"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["students"]), 1)
+        self.assertEqual(
+            response.data["students"][0]["username"],
+            "student_two",
+        )
+
+    def test_monitoring_paginates_students(self):
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"page": 1, "page_size": 1},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["students"]), 1)
+        self.assertEqual(response.data["pagination"]["count"], 2)
+        self.assertEqual(response.data["pagination"]["total_pages"], 2)
+        self.assertEqual(response.data["pagination"]["next_page"], 2)
+        self.assertIsNone(
+            response.data["pagination"]["previous_page"]
+        )
+
+    def test_monitoring_statistics_ignore_filters(self):
+        self.create_attempt(self.assignment_one)
+
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {
+                "status": Attempt.Status.IN_PROGRESS,
+                "page_size": 1,
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["statistics"]["total_students"],
+            2,
+        )
+        self.assertEqual(
+            response.data["statistics"]["in_progress"],
+            1,
+        )
+        self.assertEqual(
+            response.data["statistics"]["not_started"],
+            1,
+        )
+
+    def test_monitoring_rejects_invalid_status(self):
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"status": "unknown"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_monitoring_rejects_invalid_page_size(self):
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            self.url,
+            {"page_size": 500},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )

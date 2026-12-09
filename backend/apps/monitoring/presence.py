@@ -269,3 +269,23 @@ def sweep_stale_presence():
         "expired_connections": removed,
         "offline_students": offline_students,
     }
+
+def get_online_student_ids(exam_id, student_ids):
+    student_ids = list(student_ids)
+
+    if not student_ids:
+        return set()
+
+    client = get_redis()
+    pipeline = client.pipeline()
+
+    for student_id in student_ids:
+        pipeline.zcard(get_student_key(exam_id, student_id))
+
+    results = pipeline.execute()
+
+    return {
+        student_id
+        for student_id, connection_count in zip(student_ids, results)
+        if connection_count > 0
+    }

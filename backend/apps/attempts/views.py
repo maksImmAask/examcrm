@@ -6,7 +6,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import APIException, PermissionDenied
-
+from apps.exams.models import ExamAssignment
+from .serializers import StudentExamSerializer
 from .models import Attempt
 from .services import (
     AttemptFlowError,
@@ -154,3 +155,26 @@ class SubmitAttemptView(StudentAttemptAPIView):
             raise AttemptFlowAPIException(error)
 
         return Response(result)
+class StudentExamListView(StudentAttemptAPIView):
+
+    def get(self, request):
+        self.check_student(request)
+
+        assignments = (
+            ExamAssignment.objects
+            .filter(student=request.user)
+            .select_related(
+                "publication",
+                "publication__exam",
+                "attempt",
+                "attempt__result",
+            )
+            .order_by("publication__opens_at", "assigned_at")
+        )
+
+        serializer = StudentExamSerializer(
+            assignments,
+            many=True,
+        )
+
+        return Response(serializer.data)

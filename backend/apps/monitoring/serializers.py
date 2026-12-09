@@ -1,4 +1,5 @@
-﻿from rest_framework import serializers
+﻿
+from rest_framework import serializers
 
 
 class StudentAttemptMonitoringSerializer(serializers.Serializer):
@@ -8,6 +9,7 @@ class StudentAttemptMonitoringSerializer(serializers.Serializer):
     first_name = serializers.CharField()
     last_name = serializers.CharField()
     status = serializers.CharField()
+    is_online = serializers.BooleanField()
     started_at = serializers.DateTimeField(allow_null=True)
     deadline_at = serializers.DateTimeField(allow_null=True)
     finished_at = serializers.DateTimeField(allow_null=True)
