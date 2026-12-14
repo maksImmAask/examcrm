@@ -44,16 +44,22 @@ interface MenuItem {
 
 const menuItems: MenuItem[] = [
   {
+  key: "/my-exams",
+  icon: <BookOutlined />,
+  label: "Мои экзамены",
+  roles: ["student"],
+},
+  {
     key: "/dashboard",
     icon: <AppstoreOutlined />,
     label: "Панель управления",
     roles: ["admin", "teacher", "student"],
   },
   {
-    key: "/exams",
-    icon: <BookOutlined />,
-    label: "Экзамены",
-    roles: ["admin", "teacher", "student"],
+  key: "/exams",
+  icon: <BookOutlined />,
+  label: "Экзамены",
+  roles: ["admin", "teacher"],
   },
   {
     key: "/questions",
@@ -71,7 +77,7 @@ const menuItems: MenuItem[] = [
     key: "/users",
     icon: <UserOutlined />,
     label: "Пользователи",
-    roles: ["admin"],
+    roles: ["admin", "teacher", "student"],
   },
   {
     key: "/results",
@@ -138,7 +144,9 @@ function MainLayout() {
         : user?.role === "student"
           ? "Студент"
           : "Пользователь";
-
+  console.log("CURRENT USER:", user);
+  console.log("CURRENT ROLE:", user?.role);
+  console.log("VISIBLE MENU:", visibleMenuItems);
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <Sider
@@ -182,6 +190,7 @@ function MainLayout() {
           selectedKeys={[selectedKey]}
           items={visibleMenuItems}
           onClick={({ key }) => navigate(key)}
+          forceSubMenuRender
           style={{
             border: "none",
             padding: "14px 10px",
