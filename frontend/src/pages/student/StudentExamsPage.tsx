@@ -1,12 +1,12 @@
 
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Alert,
   Button,
   Card,
   Col,
   Empty,
-  Modal,
   Row,
   Space,
   Spin,
@@ -25,6 +25,8 @@ import {
   type StudentExam,
   type StudentExamStatus,
 } from "../../services/studentExams";
+import { attemptsService } from "../../services/attempts";
+import { getErrorMessage } from "../../services/errors";
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -47,13 +49,10 @@ function formatDate(value: string) {
 }
 
 function StudentExamsPage() {
-
+  const navigate = useNavigate();
   const [exams, setExams] = useState<StudentExam[]>([]);
   const [loading, setLoading] = useState(true);
   const [startingId, setStartingId] = useState<string | null>(null);
-  const [startedAttemptId, setStartedAttemptId] = useState<string | null>(
-    null,
-  );
 
   const loadExams = useCallback(async () => {
     setLoading(true);
@@ -69,31 +68,23 @@ function StudentExamsPage() {
   }, []);
 
   useEffect(() => {
-    loadExams();
+    const timer = window.setTimeout(() => void loadExams(), 0);
+    return () => window.clearTimeout(timer);
   }, [loadExams]);
 
   const handleStart = async (exam: StudentExam) => {
+    if (exam.attempt_id) {
+      navigate(`/attempts/${exam.attempt_id}`);
+      return;
+    }
+
     setStartingId(exam.exam_id);
 
     try {
-      const attempt = await studentExamsService.start(exam.exam_id);
-
-      setStartedAttemptId(attempt.id);
-
-      message.success(
-        exam.attempt_id
-          ? "Возвращаемся к вашей попытке"
-          : "Попытка экзамена создана",
-      );
-
-      await loadExams();
-    } catch (error: any) {
-      const detail =
-        error.response?.data?.detail ||
-        error.response?.data?.code ||
-        "Не удалось начать экзамен";
-
-      message.error(detail);
+      const attempt = await attemptsService.start(exam.exam_id);
+      navigate(`/attempts/${attempt.id}`);
+    } catch (error) {
+      message.error(getErrorMessage(error, "Не удалось начать экзамен"));
       await loadExams();
     } finally {
       setStartingId(null);
@@ -128,7 +119,15 @@ function StudentExamsPage() {
     }
 
     if (exam.exam_status === "submitted") {
-      return <Tag color="default">Попытка завершена</Tag>;
+      if (exam.attempt_status === "published") {
+        return (
+          <Button onClick={() => navigate(`/attempts/${exam.attempt_id}/result`)}>
+            Результат
+          </Button>
+        );
+      }
+
+      return <Tag color="default">Сдано, ждёт проверки</Tag>;
     }
 
     if (exam.exam_status === "upcoming") {
@@ -253,27 +252,6 @@ function StudentExamsPage() {
         </Row>
       )}
 
-      <Modal
-        title="Попытка создана"
-        open={startedAttemptId !== null}
-        onCancel={() => setStartedAttemptId(null)}
-        footer={[
-          <Button
-            key="close"
-            type="primary"
-            onClick={() => setStartedAttemptId(null)}
-          >
-            Понятно
-          </Button>,
-        ]}
-      >
-        <Alert
-          type="success"
-          showIcon
-          message="Экзамен готов к прохождению"
-          description="Попытка сохранена на сервере. Следующим этапом подключим интерфейс прохождения с вопросами, сохранением ответов и таймером."
-        />
-      </Modal>
     </div>
   );
 }

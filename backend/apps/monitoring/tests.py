@@ -159,7 +159,7 @@ class ExamMonitoringAPITests(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_404_NOT_FOUND,
         )
 
     def test_admin_can_monitor_exam(self):

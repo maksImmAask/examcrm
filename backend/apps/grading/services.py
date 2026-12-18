@@ -6,16 +6,22 @@ from django.utils import timezone
 from apps.answers.models import Answer
 from apps.exams.models import PublishedQuestion
 
+from apps.audit.services import log_action
+from apps.monitoring.events import schedule_attempt_event
+from config.api import AppError
+
 from .models import Grade
 
 
-class GradingError(Exception):
+MAX_COMMENT_LENGTH = 2000
 
-    def __init__(self, code, detail, status_code=400):
+
+class GradingError(AppError):
+
+    def __init__(self, code, detail, status_code=400, meta=None):
+        super().__init__(code, detail, status_code, meta)
         self.code = code
         self.detail = detail
-        self.status_code = status_code
-        super().__init__(detail)
 
 
 def compare_answer_with_key(answer, question):
@@ -87,7 +93,8 @@ def recalculate_result(result):
     result.percentage = percentage
 
     result.is_passed = (
-        percentage >= Decimal(publication.pass_percent)
+        earned_points * 100
+        >= total_points * Decimal(publication.pass_percent)
     )
 
     result.calculated_at = timezone.now()
@@ -121,7 +128,7 @@ def grade_submitted_attempt(attempt_id):
 
     attempt = (
         Attempt.objects
-        .select_for_update()
+        .select_for_update(of=("self",))
         .select_related(
             "assignment__publication",
         )
@@ -136,7 +143,7 @@ def grade_submitted_attempt(attempt_id):
             404,
         )
 
-    if attempt.status != Attempt.Status.SUBMITTED:
+    if attempt.status == Attempt.Status.IN_PROGRESS:
         raise GradingError(
             "attempt_not_submitted",
             "Нельзя оценить незавершённую попытку.",
@@ -233,6 +240,321 @@ def grade_submitted_attempt(attempt_id):
     return recalculate_result(result)
 
 
+def can_review_attempt(user, attempt):
+    if not user.is_active:
+        return False
+
+    if user.role == "admin":
+        return True
+
+    return (
+        user.role == "teacher"
+        and attempt.assignment.publication.exam.owner_id == user.id
+    )
+
+
+def lock_attempt(attempt_id):
+    from apps.attempts.models import Attempt
+
+    return (
+        Attempt.objects
+        .select_for_update(of=("self",))
+        .select_related(
+            "assignment__publication__exam",
+            "assignment__student",
+        )
+        .filter(pk=attempt_id)
+        .first()
+    )
+
+
+def lock_attempt_for_reviewer(attempt_id, user):
+    attempt = lock_attempt(attempt_id)
+
+    if attempt is None or not can_review_attempt(user, attempt):
+        raise GradingError("not_found", "Попытка не найдена.", 404)
+
+    return attempt
+
+
+def grade_snapshot(grade):
+    return {
+        "current_revision": grade.revision,
+        "score": int(grade.points_awarded),
+        "comment": grade.feedback,
+        "status": grade.status,
+    }
+
+
+def apply_manual_grade(attempt, grade, reviewer, points, comment, request=None):
+    from apps.attempts.models import Attempt
+    from apps.results.models import ExamResult
+
+    old_data = grade_snapshot(grade)
+
+    grade.points_awarded = points
+    grade.feedback = comment
+    grade.status = Grade.Status.COMPLETED
+    grade.graded_by = reviewer
+    grade.graded_at = timezone.now()
+    grade.is_correct = points == grade.max_points
+    grade.revision += 1
+
+    grade.save(
+        update_fields=[
+            "points_awarded",
+            "feedback",
+            "status",
+            "graded_by",
+            "graded_at",
+            "is_correct",
+            "revision",
+            "updated_at",
+        ]
+    )
+
+    result = ExamResult.objects.select_for_update().get(attempt=attempt)
+    result = recalculate_result(result)
+
+    if (
+        attempt.status == Attempt.Status.SUBMITTED
+        and result.status == ExamResult.Status.READY
+    ):
+        attempt.status = Attempt.Status.GRADED
+        attempt.event_version += 1
+        attempt.save(
+            update_fields=["status", "event_version", "updated_at"]
+        )
+
+        schedule_attempt_event(
+            attempt.id,
+            "attempt.graded",
+            {"status": attempt.status},
+        )
+
+    log_action(
+        action="grade.updated",
+        instance=grade,
+        user=reviewer,
+        request=request,
+        old_data=old_data,
+        new_data={
+            "attempt_id": str(attempt.id),
+            "question_id": str(grade.answer.question_id),
+            **grade_snapshot(grade),
+        },
+    )
+
+    return grade, result
+
+
+def validate_score(score, max_points):
+    if isinstance(score, bool) or not isinstance(score, int):
+        raise GradingError(
+            "invalid_grade",
+            "Балл должен быть целым числом.",
+            400,
+        )
+
+    if score < 0 or Decimal(score) > max_points:
+        raise GradingError(
+            "invalid_grade",
+            f"Балл должен быть от 0 до {int(max_points)}.",
+            400,
+        )
+
+    return Decimal(score)
+
+
+def validate_comment(comment):
+    if comment is None:
+        return ""
+
+    if not isinstance(comment, str):
+        raise GradingError(
+            "invalid_grade",
+            "Комментарий должен быть строкой.",
+            400,
+        )
+
+    if len(comment) > MAX_COMMENT_LENGTH:
+        raise GradingError(
+            "invalid_grade",
+            f"Комментарий не должен превышать {MAX_COMMENT_LENGTH} символов.",
+            400,
+        )
+
+    return comment
+
+
+@transaction.atomic
+def grade_answer(
+    attempt_id,
+    question_id,
+    reviewer,
+    score,
+    comment,
+    base_revision,
+    request=None,
+):
+    from apps.attempts.models import Attempt
+
+    if (
+        isinstance(base_revision, bool)
+        or not isinstance(base_revision, int)
+        or base_revision < 0
+    ):
+        raise GradingError(
+            "validation_error",
+            "base_revision должен быть целым неотрицательным числом.",
+            400,
+        )
+
+    attempt = lock_attempt_for_reviewer(attempt_id, reviewer)
+
+    if attempt.status == Attempt.Status.IN_PROGRESS:
+        raise GradingError(
+            "attempt_not_submitted",
+            "Попытка ещё не сдана.",
+            409,
+        )
+
+    if attempt.status == Attempt.Status.PUBLISHED:
+        raise GradingError(
+            "result_already_published",
+            "Опубликованный результат нельзя изменить.",
+            409,
+        )
+
+    if not attempt.assignment.publication.questions.filter(
+        pk=question_id,
+    ).exists():
+        raise GradingError("not_found", "Вопрос не найден.", 404)
+
+    grade = (
+        Grade.objects
+        .select_for_update(of=("self",))
+        .select_related("answer", "answer__question")
+        .filter(
+            answer__attempt=attempt,
+            answer__question_id=question_id,
+        )
+        .first()
+    )
+
+    if (
+        grade is None
+        or grade.grading_type != Grade.GradingType.MANUAL
+        or grade.answer.question.question_type != "text"
+    ):
+        raise GradingError(
+            "invalid_grade",
+            "Ручная оценка доступна только для непустых текстовых ответов.",
+            400,
+        )
+
+    if grade.revision != base_revision:
+        raise GradingError(
+            "grade_conflict",
+            "Оценка уже изменена другим проверяющим.",
+            409,
+            grade_snapshot(grade),
+        )
+
+    points = validate_score(score, grade.max_points)
+    comment = validate_comment(comment)
+
+    return apply_manual_grade(
+        attempt,
+        grade,
+        reviewer,
+        points,
+        comment,
+        request=request,
+    )
+
+
+def release_locked_attempt(attempt, user, request=None, incomplete_code="grading_incomplete"):
+    from apps.attempts.models import Attempt
+    from apps.results.models import ExamResult
+
+    if attempt.status == Attempt.Status.IN_PROGRESS:
+        raise GradingError(
+            "attempt_not_submitted",
+            "Попытка ещё не сдана.",
+            409,
+        )
+
+    result = (
+        ExamResult.objects
+        .select_for_update()
+        .filter(attempt=attempt)
+        .first()
+    )
+
+    if result is None:
+        raise GradingError(
+            incomplete_code,
+            "Результат ещё не рассчитан.",
+            409,
+        )
+
+    if result.status == ExamResult.Status.RELEASED:
+        return result
+
+    if result.status != ExamResult.Status.READY:
+        raise GradingError(
+            incomplete_code,
+            "Сначала необходимо завершить проверку всех ответов.",
+            409,
+        )
+
+    result.status = ExamResult.Status.RELEASED
+    result.released_at = timezone.now()
+    result.released_by = user
+    result.save(
+        update_fields=[
+            "status",
+            "released_at",
+            "released_by",
+            "updated_at",
+        ]
+    )
+
+    attempt.status = Attempt.Status.PUBLISHED
+    attempt.event_version += 1
+    attempt.save(update_fields=["status", "event_version", "updated_at"])
+
+    log_action(
+        action="result.published",
+        instance=result,
+        user=user,
+        request=request,
+        old_data={"status": ExamResult.Status.READY},
+        new_data={
+            "status": ExamResult.Status.RELEASED,
+            "attempt_id": str(attempt.id),
+            "earned_points": str(result.earned_points),
+            "total_points": str(result.total_points),
+            "is_passed": result.is_passed,
+        },
+    )
+
+    schedule_attempt_event(
+        attempt.id,
+        "result.published",
+        {"status": attempt.status},
+    )
+
+    return result
+
+
+@transaction.atomic
+def publish_attempt_result(attempt_id, user, request=None):
+    attempt = lock_attempt_for_reviewer(attempt_id, user)
+    return release_locked_attempt(attempt, user, request=request)
+
+
 @transaction.atomic
 def grade_text_answer(
     grade_id,
@@ -242,25 +564,30 @@ def grade_text_answer(
 ):
     from apps.results.models import ExamResult
 
-    grade = (
+    attempt_id = (
         Grade.objects
-        .select_for_update()
-        .select_related(
-            "answer__attempt__assignment__publication__exam",
-            "answer__question",
-        )
         .filter(pk=grade_id)
+        .values_list("answer__attempt_id", flat=True)
         .first()
     )
 
-    if grade is None:
+    if attempt_id is None:
         raise GradingError(
             "grade_not_found",
             "Оценка не найдена.",
             404,
         )
 
-    exam = grade.answer.attempt.assignment.publication.exam
+    attempt = lock_attempt(attempt_id)
+
+    grade = (
+        Grade.objects
+        .select_for_update(of=("self",))
+        .select_related("answer", "answer__question")
+        .get(pk=grade_id)
+    )
+
+    exam = attempt.assignment.publication.exam
 
     if exam.owner_id != teacher.id:
         raise GradingError(
@@ -276,9 +603,7 @@ def grade_text_answer(
             400,
         )
 
-    result = ExamResult.objects.select_for_update().get(
-        attempt=grade.answer.attempt,
-    )
+    result = ExamResult.objects.get(attempt=attempt)
 
     if result.status == ExamResult.Status.RELEASED:
         raise GradingError(
@@ -303,84 +628,53 @@ def grade_text_answer(
             400,
         )
 
-    if len(feedback) > 5000:
+    if len(feedback) > MAX_COMMENT_LENGTH:
         raise GradingError(
             "feedback_too_long",
-            "Комментарий не должен превышать 5000 символов.",
+            f"Комментарий не должен превышать {MAX_COMMENT_LENGTH} символов.",
             400,
         )
 
-    grade.points_awarded = points_awarded
-    grade.feedback = feedback
-    grade.status = Grade.Status.COMPLETED
-    grade.graded_by = teacher
-    grade.graded_at = timezone.now()
-    grade.is_correct = points_awarded == grade.max_points
-
-    grade.save(
-        update_fields=[
-            "points_awarded",
-            "feedback",
-            "status",
-            "graded_by",
-            "graded_at",
-            "is_correct",
-            "updated_at",
-        ]
+    _, result = apply_manual_grade(
+        attempt,
+        grade,
+        teacher,
+        points_awarded,
+        feedback,
     )
 
-    return recalculate_result(result)
+    return result
+
+
 @transaction.atomic
 def release_exam_result(result_id, teacher):
     from apps.results.models import ExamResult
 
-    result = (
+    attempt_id = (
         ExamResult.objects
-        .select_for_update()
-        .select_related(
-            "attempt__assignment__publication__exam",
-        )
         .filter(pk=result_id)
+        .values_list("attempt_id", flat=True)
         .first()
     )
 
-    if result is None:
+    if attempt_id is None:
         raise GradingError(
             "result_not_found",
             "Результат не найден.",
             404,
         )
 
-    exam = result.attempt.assignment.publication.exam
+    attempt = lock_attempt(attempt_id)
 
-    if exam.owner_id != teacher.id:
+    if attempt.assignment.publication.exam.owner_id != teacher.id:
         raise GradingError(
             "permission_denied",
             "Только владелец экзамена может публиковать результат.",
             403,
         )
 
-    if result.status == ExamResult.Status.RELEASED:
-        return result
-
-    if result.status != ExamResult.Status.READY:
-        raise GradingError(
-            "result_not_ready",
-            "Сначала необходимо завершить проверку всех ответов.",
-            409,
-        )
-
-    result.status = ExamResult.Status.RELEASED
-    result.released_at = timezone.now()
-    result.released_by = teacher
-
-    result.save(
-        update_fields=[
-            "status",
-            "released_at",
-            "released_by",
-            "updated_at",
-        ]
+    return release_locked_attempt(
+        attempt,
+        teacher,
+        incomplete_code="result_not_ready",
     )
-
-    return result

@@ -29,7 +29,9 @@ export interface StudentExam {
   assigned_at: string;
   exam_status: StudentExamStatus;
   attempt_id: string | null;
-  attempt_status: string | null;
+  attempt_status: "in_progress" | "submitted" | "graded" | "published" | null;
+  stage: "scheduled" | "open" | "closed";
+  server_now: string;
   deadline_at: string | null;
   result: StudentExamResult | null;
 }
@@ -45,7 +47,7 @@ export interface AttemptStartResponse {
 
 export const studentExamsService = {
   async getAll(): Promise<StudentExam[]> {
-    const response = await api.get<StudentExam[]>("/student/exams/");
+    const response = await api.get<StudentExam[]>("/me/exams/");
     return response.data;
   },
 

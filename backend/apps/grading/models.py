@@ -52,8 +52,10 @@ class Grade(models.Model):
 
     feedback = models.TextField(
         blank=True,
-        max_length=5000,
+        max_length=2000,
     )
+
+    revision = models.PositiveIntegerField(default=0)
 
     graded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

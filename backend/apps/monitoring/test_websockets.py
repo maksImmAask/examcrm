@@ -197,8 +197,8 @@ class AttemptWebSocketTests(TransactionTestCase):
 
             await database_sync_to_async(publish_attempt_event)(
                 self.attempt.id,
-                "answer.saved",
-                {"question_id": "test-question"},
+                "attempt.submitted",
+                {"status": "submitted", "finish_reason": "manual"},
             )
 
             event = await communicator.receive_json_from(timeout=3)
@@ -209,9 +209,12 @@ class AttemptWebSocketTests(TransactionTestCase):
 
         event = async_to_sync(scenario)()
 
-        self.assertEqual(event["type"], "answer.saved")
+        self.assertEqual(event["type"], "attempt.submitted")
         self.assertEqual(event["attempt_id"], str(self.attempt.id))
-        self.assertEqual(event["question_id"], "test-question")
+        self.assertEqual(event["data"]["finish_reason"], "manual")
+        self.assertIn("event_id", event)
+        self.assertIn("server_time", event)
+        self.assertIn("version", event)
 
 
     def get_exam_path(self, user):
@@ -325,10 +328,10 @@ class AttemptWebSocketTests(TransactionTestCase):
 
         self.assertEqual(event["type"], "attempt.progress")
         self.assertEqual(event["exam_id"], str(self.exam.id))
-        self.assertEqual(event["answered_count"], 2)
-        self.assertEqual(event["total_questions"], 5)
-        self.assertNotIn("answer", event)
-        self.assertNotIn("value", event)
+        self.assertEqual(event["data"]["answered_count"], 2)
+        self.assertEqual(event["data"]["total_questions"], 5)
+        self.assertNotIn("answer", event["data"])
+        self.assertNotIn("value", event["data"])
 
     def test_exam_monitor_ping_returns_pong(self):
         async def scenario():

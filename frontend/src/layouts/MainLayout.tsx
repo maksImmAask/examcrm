@@ -6,30 +6,32 @@ import {
   TeamOutlined,
   UserOutlined,
   BarChartOutlined,
-  SettingOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  BellOutlined,
   LogoutOutlined,
 } from "@ant-design/icons";
 
 import {
   Avatar,
-  Badge,
   Button,
+  Descriptions,
   Dropdown,
   Layout,
   Menu,
+  Modal,
   Space,
+  Spin,
   Typography,
 } from "antd";
 
 import type { MenuProps } from "antd";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores/authStore";
+import { authService } from "../services/auth";
+import { clearAllDrafts } from "../hooks/useAnswerSync";
 import type { UserRole } from "../types/auth";
 
 const { Header, Sider, Content } = Layout;
@@ -77,7 +79,7 @@ const menuItems: MenuItem[] = [
     key: "/users",
     icon: <UserOutlined />,
     label: "Пользователи",
-    roles: ["admin", "teacher", "student"],
+    roles: ["admin"],
   },
   {
     key: "/results",
@@ -85,16 +87,11 @@ const menuItems: MenuItem[] = [
     label: "Результаты",
     roles: ["admin", "teacher", "student"],
   },
-  {
-    key: "/settings",
-    icon: <SettingOutlined />,
-    label: "Настройки",
-    roles: ["admin", "teacher", "student"],
-  },
 ];
 
 function MainLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -130,7 +127,13 @@ function MainLayout() {
   ];
 
   const handleProfileMenu: MenuProps["onClick"] = ({ key }) => {
+    if (key === "profile") {
+      setProfileOpen(true);
+    }
+
     if (key === "logout") {
+      void authService.logout(useAuthStore.getState().refresh);
+      clearAllDrafts();
       logout();
       navigate("/login", { replace: true });
     }
@@ -144,9 +147,6 @@ function MainLayout() {
         : user?.role === "student"
           ? "Студент"
           : "Пользователь";
-  console.log("CURRENT USER:", user);
-  console.log("CURRENT ROLE:", user?.role);
-  console.log("VISIBLE MENU:", visibleMenuItems);
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <Sider
@@ -224,14 +224,6 @@ function MainLayout() {
           />
 
           <Space size={20}>
-            <Badge dot>
-              <Button
-                type="text"
-                icon={<BellOutlined />}
-                style={{ fontSize: 18 }}
-              />
-            </Badge>
-
             <Dropdown
               menu={{
                 items: profileItems,
@@ -262,7 +254,32 @@ function MainLayout() {
             minHeight: "calc(100vh - 64px)",
           }}
         >
-          <Outlet />
+          <Suspense
+            fallback={
+              <div style={{ padding: 60, textAlign: "center" }}>
+                <Spin size="large" />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
+          <Modal
+            title="Мой профиль"
+            open={profileOpen}
+            footer={null}
+            onCancel={() => setProfileOpen(false)}
+          >
+            {user && (
+              <Descriptions column={1} bordered size="small">
+                <Descriptions.Item label="Логин">{user.username}</Descriptions.Item>
+                <Descriptions.Item label="Имя">
+                  {[user.first_name, user.last_name].filter(Boolean).join(" ") || "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="Email">{user.email || "—"}</Descriptions.Item>
+                <Descriptions.Item label="Роль">{roleLabel}</Descriptions.Item>
+              </Descriptions>
+            )}
+          </Modal>
         </Content>
       </Layout>
     </Layout>

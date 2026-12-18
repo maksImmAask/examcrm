@@ -9,4 +9,9 @@ urlpatterns = [
         ExamMonitoringView.as_view(),
         name="exam-monitoring",
     ),
+    path(
+        "exams/<uuid:exam_id>/monitor/",
+        ExamMonitoringView.as_view(),
+        name="exam-monitor",
+    ),
 ]

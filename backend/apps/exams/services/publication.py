@@ -183,7 +183,7 @@ def publish_exam(exam_id, user=None, request=None):
     try:
         exam = (
             Exam.objects
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("owner")
             .get(pk=exam_id)
         )

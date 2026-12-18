@@ -1,6 +1,11 @@
 ﻿
+import asyncio
+import json
+
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 
 from apps.attempts.models import Attempt
@@ -11,7 +16,88 @@ from .presence import (
     remove_presence,
 )
 
-class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
+class GuardedConsumer(AsyncJsonWebsocketConsumer):
+
+    heartbeat_task = None
+
+    async def receive(self, text_data=None, bytes_data=None, **kwargs):
+        if bytes_data is not None or text_data is None:
+            await self.send_json({"type": "error", "code": "unsupported_frame"})
+            return
+
+        if len(text_data.encode("utf-8")) > settings.WS_MAX_MESSAGE_BYTES:
+            await self.close(code=4413)
+            return
+
+        try:
+            content = json.loads(text_data)
+        except ValueError:
+            await self.send_json({"type": "error", "code": "invalid_json"})
+            return
+
+        if not isinstance(content, dict):
+            await self.send_json({"type": "error", "code": "invalid_message"})
+            return
+
+        await self.receive_json(content, **kwargs)
+
+    def start_heartbeat_watch(self):
+        self.last_heartbeat = asyncio.get_running_loop().time()
+        self.heartbeat_task = asyncio.create_task(self.watch_heartbeat())
+
+    def touch_heartbeat(self):
+        self.last_heartbeat = asyncio.get_running_loop().time()
+
+    async def watch_heartbeat(self):
+        timeout = settings.WS_HEARTBEAT_TIMEOUT_SECONDS
+        loop = asyncio.get_running_loop()
+
+        try:
+            while True:
+                await asyncio.sleep(min(timeout, 10))
+
+                if loop.time() - self.last_heartbeat > timeout:
+                    await self.close(code=4408)
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    def stop_heartbeat_watch(self):
+        if self.heartbeat_task is not None:
+            self.heartbeat_task.cancel()
+            self.heartbeat_task = None
+
+    @database_sync_to_async
+    def reload_user(self, user_id):
+        return (
+            get_user_model().objects
+            .filter(pk=user_id, is_active=True)
+            .first()
+        )
+
+    async def ensure_access(self):
+        user = await self.reload_user(self.user_id)
+
+        if user is None:
+            await self.close(code=4401)
+            return False
+
+        if not await self.check_access(user):
+            await self.close(code=4403)
+            return False
+
+        return True
+
+
+class AttemptMonitoringConsumer(GuardedConsumer):
+
+    async def check_access(self, user):
+        access = await self.get_attempt_access(
+            self.attempt_id,
+            user.id,
+            user.role,
+        )
+        return access is not None
 
     async def connect(self):
         user = self.scope.get("user")
@@ -37,6 +123,7 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
         self.attempt_id = access["attempt_id"]
         self.exam_id = access["exam_id"]
         self.role = access["role"]
+        self.user_id = user.id
 
         self.attempt_group = f"attempt_{self.attempt_id}"
         self.exam_group = f"exam_{self.exam_id}"
@@ -53,6 +140,7 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
             )
 
         await self.accept()
+        self.start_heartbeat_watch()
 
         if self.role == "student":
             self.student_id = user.id
@@ -74,6 +162,8 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
         })
 
     async def disconnect(self, close_code):
+        self.stop_heartbeat_watch()
+
         if getattr(self, "presence_registered", False):
             await database_sync_to_async(remove_presence)(
                 self.exam_id,
@@ -94,6 +184,11 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
 
     async def receive_json(self, content, **kwargs):
         if content.get("type") == "ping":
+            if not await self.ensure_access():
+                return
+
+            self.touch_heartbeat()
+
             if getattr(self, "presence_registered", False):
                 await database_sync_to_async(refresh_presence)(
                     self.exam_id,
@@ -101,7 +196,10 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
                     self.channel_name,
                 )
 
-            await self.send_json({"type": "pong"})
+            await self.send_json({
+                "type": "pong",
+                "server_time": timezone.now().isoformat(),
+            })
             return
         await self.send_json({
             "type": "error",
@@ -146,7 +244,11 @@ class AttemptMonitoringConsumer(AsyncJsonWebsocketConsumer):
         }
 
 
-class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
+class ExamMonitoringConsumer(GuardedConsumer):
+
+    async def check_access(self, user):
+        access = await self.get_exam_access(self.exam_id, user.id, user.role)
+        return access is not None
 
     async def connect(self):
         user = self.scope.get("user")
@@ -170,6 +272,7 @@ class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
             return
 
         self.exam_id = exam_access["exam_id"]
+        self.user_id = user.id
         self.exam_group = f"exam_{self.exam_id}"
 
         await self.channel_layer.group_add(
@@ -178,6 +281,7 @@ class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
         )
 
         await self.accept()
+        self.start_heartbeat_watch()
 
         await self.send_json({
             "type": "connection.ready",
@@ -187,6 +291,8 @@ class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
         })
 
     async def disconnect(self, close_code):
+        self.stop_heartbeat_watch()
+
         if hasattr(self, "exam_group"):
             await self.channel_layer.group_discard(
                 self.exam_group,
@@ -195,6 +301,11 @@ class ExamMonitoringConsumer(AsyncJsonWebsocketConsumer):
 
     async def receive_json(self, content, **kwargs):
         if content.get("type") == "ping":
+            if not await self.ensure_access():
+                return
+
+            self.touch_heartbeat()
+
             await self.send_json({
                 "type": "pong",
                 "server_time": timezone.now().isoformat(),

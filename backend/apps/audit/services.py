@@ -1,4 +1,6 @@
 
+from config.request_context import get_request_id
+
 from .models import AuditLog
 
 
@@ -51,4 +53,9 @@ def log_action(
         new_data=new_data,
         ip_address=get_request_ip(request),
         user_agent=user_agent,
+        request_id=(
+            getattr(request, "request_id", None)
+            or get_request_id()
+            or ""
+        ),
     )

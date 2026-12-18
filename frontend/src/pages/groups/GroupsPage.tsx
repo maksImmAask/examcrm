@@ -1,5 +1,6 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { getErrorMessage } from "../../services/errors";
 import {
   Button,
   Card,
@@ -49,8 +50,9 @@ function GroupsPage() {
   const [search, setSearch] = useState("");
 
   const [form] = Form.useForm<StudyGroupPayload>();
+  const [formValues, setFormValues] = useState<Partial<StudyGroupPayload>>({});
 
-  const loadGroups = async () => {
+  const loadGroups = useCallback(async () => {
     setLoading(true);
 
     try {
@@ -61,9 +63,9 @@ function GroupsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [search]);
 
-  const loadMembers = async () => {
+  const loadMembers = useCallback(async () => {
     if (!isAdmin) return;
 
     try {
@@ -83,21 +85,23 @@ function GroupsPage() {
     } catch {
       message.error("Не удалось загрузить список преподавателей и студентов.");
     }
-  };
-
-  useEffect(() => {
-    loadGroups();
-  }, [search]);
-
-  useEffect(() => {
-    loadMembers();
   }, [isAdmin]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadGroups(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadGroups]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadMembers(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadMembers]);
 
   const openCreateModal = () => {
     setEditingGroup(null);
     form.resetFields();
 
-    form.setFieldsValue({
+    setFormValues({
       name: "",
       description: "",
       teacher: undefined as unknown as number,
@@ -113,7 +117,7 @@ function GroupsPage() {
     setEditingGroup(group);
     form.resetFields();
 
-    form.setFieldsValue({
+    setFormValues({
       name: group.name,
       description: group.description,
       teacher: group.teacher,
@@ -145,20 +149,8 @@ function GroupsPage() {
 
       closeModal();
       await loadGroups();
-    } catch (error: any) {
-      const data = error.response?.data;
-
-      if (data && typeof data === "object") {
-        const firstError = Object.values(data).flat().find(Boolean);
-
-        message.error(
-          typeof firstError === "string"
-            ? firstError
-            : "Проверьте введённые данные.",
-        );
-      } else {
-        message.error("Не удалось сохранить учебную группу.");
-      }
+    } catch (error) {
+      message.error(getErrorMessage(error, "Не удалось сохранить учебную группу."));
     } finally {
       setSaving(false);
     }
@@ -353,6 +345,7 @@ function GroupsPage() {
         >
           <Form
             form={form}
+            initialValues={formValues}
             layout="vertical"
             onFinish={handleSubmit}
           >

@@ -364,7 +364,7 @@ class AttemptServiceTests(TestCase):
 
         self.assertEqual(
             response["status"],
-            Attempt.Status.SUBMITTED,
+            Attempt.Status.GRADED,
         )
         self.assertEqual(
             attempt.finish_reason,
@@ -400,7 +400,7 @@ class AttemptServiceTests(TestCase):
 
         self.assertEqual(
             attempt.status,
-            Attempt.Status.SUBMITTED,
+            Attempt.Status.GRADED,
         )
         self.assertEqual(
             attempt.finish_reason,
@@ -592,7 +592,7 @@ class AttemptServiceTests(TestCase):
         )
         self.assertEqual(
             log.new_data["status"],
-            Attempt.Status.SUBMITTED,
+            Attempt.Status.GRADED,
         )
 
     def test_repeated_submit_does_not_duplicate_audit(self):

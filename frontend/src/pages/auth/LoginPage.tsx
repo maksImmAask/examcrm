@@ -1,5 +1,6 @@
 
 import { useState } from "react";
+import { getApiError } from "../../services/errors";
 import {
   Alert,
   Button,
@@ -46,15 +47,17 @@ function LoginPage() {
       setUser(user);
 
       navigate("/dashboard", { replace: true });
-    } catch (err: any) {
+    } catch (err) {
       useAuthStore.getState().logout();
 
-      if (err.response?.status === 401) {
+      const apiError = getApiError(err);
+
+      if (apiError.status === 401) {
         setError("Неверный логин или пароль.");
-      } else if (err.response) {
-        setError(
-          err.response.data?.detail || "Не удалось выполнить вход.",
-        );
+      } else if (apiError.status === 429) {
+        setError(apiError.detail || "Слишком много попыток входа. Подождите минуту.");
+      } else if (apiError.status) {
+        setError(apiError.detail || "Не удалось выполнить вход.");
       } else {
         setError("Не удалось подключиться к серверу.");
       }

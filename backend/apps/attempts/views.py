@@ -2,11 +2,13 @@
 from django.db import transaction
 from django.utils import timezone
 
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import APIException, PermissionDenied
-from apps.exams.models import ExamAssignment
+from apps.exams.models import Exam, ExamAssignment
+from config.api import AppError
 from .serializers import StudentExamSerializer
 from .models import Attempt
 from .services import (
@@ -93,6 +95,8 @@ class AttemptDetailView(StudentAttemptAPIView):
 
 
 class SaveAnswerView(StudentAttemptAPIView):
+    throttle_scope = "answer_save"
+    throttle_classes = [ScopedRateThrottle]
 
     def put(self, request, attempt_id, question_id):
         self.check_student(request)
@@ -155,6 +159,36 @@ class SubmitAttemptView(StudentAttemptAPIView):
             raise AttemptFlowAPIException(error)
 
         return Response(result)
+def student_assignments(user):
+    return (
+        ExamAssignment.objects
+        .filter(student=user)
+        .select_related(
+            "publication",
+            "publication__exam",
+            "attempt",
+            "attempt__result",
+        )
+    )
+
+
+class StudentExamDetailView(StudentAttemptAPIView):
+
+    def get(self, request, exam_id):
+        self.check_student(request)
+
+        assignment = (
+            student_assignments(request.user)
+            .filter(publication__exam_id=exam_id)
+            .first()
+        )
+
+        if assignment is None:
+            raise AppError("not_found", "Назначение экзамена не найдено.", 404)
+
+        return Response(StudentExamSerializer(assignment).data)
+
+
 class StudentExamListView(StudentAttemptAPIView):
 
     def get(self, request):
@@ -163,6 +197,7 @@ class StudentExamListView(StudentAttemptAPIView):
         assignments = (
             ExamAssignment.objects
             .filter(student=request.user)
+            .exclude(publication__exam__status=Exam.Status.ARCHIVED)
             .select_related(
                 "publication",
                 "publication__exam",

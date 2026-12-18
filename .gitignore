@@ -1,1 +1,16 @@
 node_modules
+.env
+!.env.example
+__pycache__/
+*.pyc
+venv/
+.venv/
+backend/celerybeat-schedule*
+backend/staticfiles/
+backend/media/
+*.zip
+.coverage
+.pytest_cache/
+online-exam-platform-tz.md
+CHANGES.txt
+backend-review.zip

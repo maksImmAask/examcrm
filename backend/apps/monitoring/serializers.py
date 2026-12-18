@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 class StudentAttemptMonitoringSerializer(serializers.Serializer):
     assignment_id = serializers.UUIDField()
+    attempt_id = serializers.UUIDField(allow_null=True)
     student_id = serializers.IntegerField()
     username = serializers.CharField()
     first_name = serializers.CharField()

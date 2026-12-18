@@ -10,6 +10,8 @@ class Attempt(models.Model):
     class Status(models.TextChoices):
         IN_PROGRESS = "in_progress", "В процессе"
         SUBMITTED = "submitted", "Сдана"
+        GRADED = "graded", "Проверена"
+        PUBLISHED = "published", "Результат опубликован"
 
     class FinishReason(models.TextChoices):
         MANUAL = "manual", "Сдана студентом"
@@ -88,3 +90,14 @@ class Attempt(models.Model):
     @property
     def is_active(self):
         return self.status == self.Status.IN_PROGRESS
+
+    @property
+    def is_finished(self):
+        return self.status in FINISHED_STATUSES
+
+
+FINISHED_STATUSES = (
+    Attempt.Status.SUBMITTED,
+    Attempt.Status.GRADED,
+    Attempt.Status.PUBLISHED,
+)

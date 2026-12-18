@@ -1,5 +1,6 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { getErrorMessage } from "../../services/errors";
 import {
   Button,
   Card,
@@ -47,18 +48,8 @@ function UsersPage() {
   const [status, setStatus] = useState<string>();
 
   const [form] = Form.useForm<UserPayload>();
-  const deleteUser = async (user: User) => {
-    try {
-        await usersService.delete(user.id);
-        message.success("Пользователь удалён");
-        await loadUsers();
-    } catch (error: any) {
-        const detail = error.response?.data?.detail;
-        message.error(detail || "Не удалось удалить пользователя");
-    }
-    };
-
-  const loadUsers = async () => {
+  const [formValues, setFormValues] = useState<Partial<UserPayload>>({});
+  const loadUsers = useCallback(async () => {
     setLoading(true);
 
     try {
@@ -74,16 +65,28 @@ function UsersPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, role, status]);
 
   useEffect(() => {
-    loadUsers();
-  }, [search, role, status]);
+    const timer = window.setTimeout(() => void loadUsers(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadUsers]);
+
+  const deleteUser = async (user: User) => {
+    try {
+      await usersService.delete(user.id);
+      message.success("Пользователь удалён");
+      await loadUsers();
+    } catch (error) {
+      message.error(getErrorMessage(error, "Не удалось удалить пользователя"));
+    }
+  };
+
 
   const openCreateModal = () => {
     setEditingUser(null);
     form.resetFields();
-    form.setFieldsValue({
+    setFormValues({
       username: "",
       first_name: "",
       last_name: "",
@@ -98,7 +101,7 @@ function UsersPage() {
   const openEditModal = (user: User) => {
     setEditingUser(user);
     form.resetFields();
-    form.setFieldsValue({
+    setFormValues({
       username: user.username,
       first_name: user.first_name,
       last_name: user.last_name,
@@ -136,19 +139,8 @@ function UsersPage() {
 
       closeModal();
       await loadUsers();
-    } catch (error: any) {
-      const data = error.response?.data;
-
-      if (data && typeof data === "object") {
-        const firstError = Object.values(data).flat().find(Boolean);
-        message.error(
-          typeof firstError === "string"
-            ? firstError
-            : "Проверьте введённые данные.",
-        );
-      } else {
-        message.error("Не удалось сохранить пользователя.");
-      }
+    } catch (error) {
+      message.error(getErrorMessage(error, "Не удалось сохранить пользователя."));
     } finally {
       setSaving(false);
     }
@@ -376,6 +368,7 @@ function UsersPage() {
       >
         <Form
           form={form}
+          initialValues={formValues}
           layout="vertical"
           onFinish={handleSubmit}
         >

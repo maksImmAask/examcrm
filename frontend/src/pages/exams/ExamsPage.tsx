@@ -30,7 +30,10 @@ import {
   SendOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
+import { useNavigate } from "react-router-dom";
 import { useAuthStore } from "../../stores/authStore";
+import { reviewService } from "../../services/review";
+import { getErrorMessage } from "../../services/errors";
 import { examsService } from "../../services/exams";
 import type { Exam, ExamPayload } from "../../services/exams";
 import { questionsService } from "../../services/questions";
@@ -76,6 +79,7 @@ function ExamsPage() {
   const isAdmin = user?.role === "admin";
 
   const [form] = Form.useForm<ExamFormValues>();
+  const [formValues, setFormValues] = useState<Partial<ExamFormValues>>({});
 
   const [exams, setExams] = useState<Exam[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -89,6 +93,8 @@ function ExamsPage() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<Exam | null>(null);
@@ -124,7 +130,8 @@ function ExamsPage() {
   }, [isAdmin]);
 
   useEffect(() => {
-    loadData();
+    const timer = window.setTimeout(() => void loadData(), 0);
+    return () => window.clearTimeout(timer);
   }, [loadData]);
 
   const filteredExams = useMemo(() => {
@@ -154,9 +161,7 @@ function ExamsPage() {
     setEditingExam(null);
     setSelectedQuestions([]);
 
-    form.resetFields();
-
-    form.setFieldsValue({
+    setFormValues({
       name: "",
       instructions: "",
       opens_at: undefined,
@@ -204,7 +209,7 @@ function ExamsPage() {
       }),
     );
 
-    form.setFieldsValue({
+    setFormValues({
       name: exam.name,
       instructions: exam.instructions,
       opens_at: exam.opens_at ? dayjs(exam.opens_at) : undefined,
@@ -353,6 +358,20 @@ function ExamsPage() {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const archiveExam = async (id: string) => {
+    setArchivingId(id);
+
+    try {
+      await reviewService.archiveExam(id);
+      message.success("Экзамен перенесён в архив");
+      await loadData();
+    } catch (error) {
+      message.error(getErrorMessage(error, "Не удалось архивировать экзамен"));
+    } finally {
+      setArchivingId(null);
     }
   };
 
@@ -537,8 +556,28 @@ function ExamsPage() {
             </>
           )}
 
+          {exam.status !== "draft" && (
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => navigate(`/exams/${exam.id}/monitor`)}
+            >
+              Монитор
+            </Button>
+          )}
+
           {exam.status === "published" && (
-            <Tag color="success">Опубликован</Tag>
+            <Popconfirm
+              title="Архивировать экзамен?"
+              description="Доступно после закрытия окна и публикации всех результатов."
+              okText="Архивировать"
+              cancelText="Отмена"
+              onConfirm={() => archiveExam(exam.id)}
+            >
+              <Button size="small" loading={archivingId === exam.id}>
+                В архив
+              </Button>
+            </Popconfirm>
           )}
 
           {exam.status === "archived" && (
@@ -664,6 +703,7 @@ function ExamsPage() {
           form={form}
           layout="vertical"
           preserve={false}
+          initialValues={formValues}
         >
           <Title level={5}>Основная информация</Title>
 

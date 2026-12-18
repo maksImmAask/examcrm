@@ -1,9 +1,21 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from apps.attempts.models import Attempt
+from apps.attempts.models import FINISHED_STATUSES, Attempt
 from apps.exams.models import ExamAssignment
 from apps.results.models import ExamResult
+
+
+def publication_stage(publication, now=None):
+    now = now or timezone.now()
+
+    if now < publication.opens_at:
+        return "scheduled"
+
+    if now < publication.closes_at:
+        return "open"
+
+    return "closed"
 
 
 class StudentExamResultSerializer(serializers.ModelSerializer):
@@ -53,6 +65,8 @@ class StudentExamSerializer(serializers.ModelSerializer):
     attempt_status = serializers.SerializerMethodField()
     deadline_at = serializers.SerializerMethodField()
     exam_status = serializers.SerializerMethodField()
+    stage = serializers.SerializerMethodField()
+    server_now = serializers.SerializerMethodField()
     result = serializers.SerializerMethodField()
 
     class Meta:
@@ -68,6 +82,8 @@ class StudentExamSerializer(serializers.ModelSerializer):
             "duration_minutes",
             "assigned_at",
             "exam_status",
+            "stage",
+            "server_now",
             "attempt_id",
             "attempt_status",
             "deadline_at",
@@ -96,7 +112,7 @@ class StudentExamSerializer(serializers.ModelSerializer):
     def get_exam_status(self, obj):
         attempt = self.get_attempt(obj)
 
-        if attempt and attempt.status == Attempt.Status.SUBMITTED:
+        if attempt and attempt.status in FINISHED_STATUSES:
             return "submitted"
 
         if attempt and attempt.status == Attempt.Status.IN_PROGRESS:
@@ -112,6 +128,12 @@ class StudentExamSerializer(serializers.ModelSerializer):
             return "closed"
 
         return "available"
+
+    def get_stage(self, obj):
+        return publication_stage(obj.publication)
+
+    def get_server_now(self, obj):
+        return timezone.now()
 
     def get_result(self, obj):
         attempt = self.get_attempt(obj)

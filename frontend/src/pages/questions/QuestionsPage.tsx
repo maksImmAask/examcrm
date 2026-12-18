@@ -52,6 +52,7 @@ function QuestionsPage() {
   const isTeacher = user?.role === "teacher";
 
   const [form] = Form.useForm<QuestionFormValues>();
+  const [formValues, setFormValues] = useState<Partial<QuestionFormValues>>({});
   const questionType = Form.useWatch("question_type", form);
 
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -88,13 +89,14 @@ function QuestionsPage() {
   }, [search, typeFilter, statusFilter]);
 
   useEffect(() => {
-    loadQuestions();
+    const timer = window.setTimeout(() => void loadQuestions(), 0);
+    return () => window.clearTimeout(timer);
   }, [loadQuestions]);
 
   const openCreateModal = () => {
     setEditingQuestion(null);
     form.resetFields();
-    form.setFieldsValue({
+    setFormValues({
       question_type: "single_choice",
       points: 1,
       explanation: "",
@@ -108,7 +110,7 @@ function QuestionsPage() {
 
   const openEditModal = (question: Question) => {
     setEditingQuestion(question);
-    form.setFieldsValue({
+    setFormValues({
       title: question.title,
       question_type: question.question_type,
       points: question.points,
@@ -441,6 +443,7 @@ function QuestionsPage() {
       >
         <Form
           form={form}
+          initialValues={formValues}
           layout="vertical"
           onFinish={handleSubmit}
           preserve={false}

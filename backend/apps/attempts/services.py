@@ -102,6 +102,11 @@ def start_attempt(exam_id, student):
     schedule_attempt_event(
         attempt.id,
         "attempt.started",
+        {
+            "student_id": str(student.id),
+            "status": attempt.status,
+            "deadline_at": deadline_at.isoformat(),
+        },
     )
 
     return attempt, True
@@ -114,7 +119,7 @@ def get_attempt_for_student(attempt_id, student, lock=False):
     )
 
     if lock:
-        queryset = queryset.select_for_update()
+        queryset = queryset.select_for_update(of=("self",))
 
     try:
         return queryset.get(
@@ -160,8 +165,14 @@ def finalize_attempt_locked(attempt, now=None):
     )
 
     from apps.grading.services import grade_submitted_attempt
+    from apps.results.models import ExamResult
 
-    grade_submitted_attempt(attempt.id)
+    result = grade_submitted_attempt(attempt.id)
+
+    if result.status == ExamResult.Status.READY:
+        attempt.status = Attempt.Status.GRADED
+        attempt.save(update_fields=["status", "updated_at"])
+
     student = attempt.assignment.student
 
     action = (
@@ -178,7 +189,7 @@ def finalize_attempt_locked(attempt, now=None):
             "status": Attempt.Status.IN_PROGRESS,
         },
         new_data={
-            "status": Attempt.Status.SUBMITTED,
+            "status": attempt.status,
             "finish_reason": attempt.finish_reason,
             "finished_at": attempt.finished_at.isoformat(),
             "event_version": attempt.event_version,
@@ -187,9 +198,11 @@ def finalize_attempt_locked(attempt, now=None):
 
     schedule_attempt_event(
         attempt.id,
-        "attempt.finished",
+        "attempt.submitted",
         {
+            "status": attempt.status,
             "finish_reason": attempt.finish_reason,
+            "finished_at": attempt.finished_at.isoformat(),
         },
     )
 
@@ -435,6 +448,13 @@ def save_answer(
         now = timezone.now()
 
         if attempt.status != Attempt.Status.IN_PROGRESS:
+            if attempt.finish_reason == Attempt.FinishReason.TIMEOUT:
+                raise AttemptFlowError(
+                    "deadline_passed",
+                    "Время попытки истекло.",
+                    409,
+                )
+
             raise AttemptFlowError(
                 "attempt_closed",
                 "Попытка уже завершена.",
@@ -532,9 +552,12 @@ def save_answer(
         )
         schedule_attempt_event(
             attempt.id,
-            "answer.saved",
+            "attempt.progress",
             {
-                "question_id": str(question.id),
+                "answered_count": answered_count,
+                "total_questions": (
+                    attempt.assignment.publication.questions.count()
+                ),
             },
         )
         return response_data, 200

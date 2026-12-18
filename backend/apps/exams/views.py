@@ -5,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.audit.services import log_action
+from config.api import AppError
 
 from .models import (
     Exam,
@@ -21,10 +22,14 @@ from .serializers import (
     ExamWriteSerializer,
     ExamPublicationSerializer,
 )
+from .services.archive import archive_exam
 from .services.publication import (
     publish_exam,
     ExamPublicationError,
 )
+
+
+EXAM_LOCKED_DETAIL = "Опубликованный экзамен нельзя изменить."
 
 
 class ExamViewSet(viewsets.ModelViewSet):
@@ -56,6 +61,82 @@ class ExamViewSet(viewsets.ModelViewSet):
             return ExamReadSerializer
 
         return ExamWriteSerializer
+
+    def ensure_draft(self, exam):
+        if exam.status != Exam.Status.DRAFT:
+            raise AppError("exam_locked", EXAM_LOCKED_DETAIL, 409)
+
+    def update(self, request, *args, **kwargs):
+        self.ensure_draft(self.get_object())
+        return super().update(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        exam = serializer.save()
+
+        log_action(
+            action="exam.updated",
+            instance=exam,
+            request=self.request,
+            new_data={"name": exam.name},
+        )
+
+    def perform_destroy(self, instance):
+        self.ensure_draft(instance)
+
+        log_action(
+            action="exam.deleted",
+            instance=instance,
+            request=self.request,
+            old_data={"name": instance.name},
+        )
+
+        instance.delete()
+
+    @action(
+        detail=True,
+        methods=["put"],
+        url_path="configuration",
+    )
+    def configuration(self, request, pk=None):
+        exam = self.get_object()
+        self.ensure_draft(exam)
+
+        data = {
+            "groups": request.data.get("groups", []),
+            "questions": request.data.get("questions", []),
+        }
+
+        serializer = ExamWriteSerializer(
+            exam,
+            data=data,
+            partial=True,
+            context=self.get_serializer_context(),
+        )
+        serializer.is_valid(raise_exception=True)
+        exam = serializer.save()
+
+        log_action(
+            action="exam.configured",
+            instance=exam,
+            request=request,
+            new_data={
+                "groups": [str(group.pk) for group in serializer.validated_data.get("groups", [])],
+                "questions": len(serializer.validated_data.get("questions", [])),
+            },
+        )
+
+        return Response(ExamReadSerializer(exam).data)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="archive",
+    )
+    def archive(self, request, pk=None):
+        exam = self.get_object()
+        exam = archive_exam(exam.pk, request.user, request=request)
+
+        return Response(ExamReadSerializer(exam).data)
 
     def perform_create(self, serializer):
         exam = serializer.save()

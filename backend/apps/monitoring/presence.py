@@ -1,11 +1,11 @@
 
+import logging
 import os
 import time
 
 import redis
-from asgiref.sync import async_to_sync
-from channels.layers import get_channel_layer
-from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 
 PRESENCE_TTL_SECONDS = 60
@@ -34,26 +34,46 @@ def get_connection_key(connection_id):
     return f"exam_presence:connection:{connection_id}"
 
 
-def publish_presence_event(exam_id, student_id, event_name):
-    channel_layer = get_channel_layer()
+def find_attempt_id(exam_id, student_id):
+    from apps.attempts.models import Attempt
 
-    if channel_layer is None:
-        return
-
-    payload = {
-        "type": event_name,
-        "exam_id": str(exam_id),
-        "student_id": str(student_id),
-        "occurred_at": timezone.now().isoformat(),
-    }
-
-    async_to_sync(channel_layer.group_send)(
-        f"exam_{exam_id}",
-        {
-            "type": "monitoring.event",
-            "payload": payload,
-        },
+    return (
+        Attempt.objects
+        .filter(
+            assignment__publication__exam_id=exam_id,
+            assignment__student_id=student_id,
+        )
+        .values_list("id", flat=True)
+        .first()
     )
+
+
+def publish_presence_event(exam_id, student_id, event_name):
+    from .events import build_event, send_to_groups
+
+    presence = "online" if event_name == "student.online" else "offline"
+
+    try:
+        attempt_id = find_attempt_id(exam_id, student_id)
+
+        payload = build_event(
+            "presence.changed",
+            attempt_id=attempt_id,
+            exam_id=exam_id,
+            version=None,
+            data={
+                "student_id": str(student_id),
+                "presence": presence,
+            },
+        )
+
+        send_to_groups([f"exam_{exam_id}"], payload)
+    except Exception:
+        logger.exception(
+            "Failed to publish presence for exam %s student %s",
+            exam_id,
+            student_id,
+        )
 
 
 REGISTER_SCRIPT = """

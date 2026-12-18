@@ -1,6 +1,3 @@
-from django.shortcuts import render
-
-# Create your views here.
 from django.db.models import Q
 
 from rest_framework.views import APIView
@@ -14,9 +11,17 @@ from .serializers import (
     PendingGradeSerializer,
     GradeTextAnswerSerializer,
 )
+from apps.attempts.models import Attempt
+
+from config.api import AppError
+
+from .review import build_review, build_student_result, load_attempt
 from .services import (
     GradingError,
+    can_review_attempt,
+    grade_answer,
     grade_text_answer,
+    publish_attempt_result,
     release_exam_result,
 )
 
@@ -39,7 +44,7 @@ class TeacherGradingAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def check_teacher(self, user):
-        if not user.is_active or user.role != "teacher":
+        if not user.is_active or user.role not in ("teacher", "admin"):
             raise PermissionDenied(
                 "Доступ разрешён только преподавателям."
             )
@@ -53,7 +58,6 @@ class TeacherGradingAPIView(APIView):
                 status=Grade.Status.PENDING,
                 grading_type=Grade.GradingType.MANUAL,
                 answer__question__question_type="text",
-                answer__attempt__assignment__publication__exam__owner=request.user,
             )
             .select_related(
                 "answer",
@@ -65,6 +69,11 @@ class TeacherGradingAPIView(APIView):
             )
             .order_by("created_at")
         )
+
+        if request.user.role != "admin":
+            grades = grades.filter(
+                answer__attempt__assignment__publication__exam__owner=request.user,
+            )
 
         serializer = PendingGradeSerializer(
             grades,
@@ -146,3 +155,152 @@ class ReleaseExamResultAPIView(APIView):
             ExamResultSerializer(result).data,
             status=status.HTTP_200_OK,
         )
+
+
+def require_reviewer_role(user):
+    if not user.is_active or user.role not in ("teacher", "admin"):
+        raise AppError(
+            "forbidden",
+            "Операция доступна только преподавателю или администратору.",
+            403,
+        )
+
+
+def get_reviewable_attempt(attempt_id, user):
+    attempt = load_attempt(attempt_id)
+
+    if attempt is None:
+        raise AppError("not_found", "Попытка не найдена.", 404)
+
+    if user.role == "student":
+        if attempt.assignment.student_id == user.id:
+            raise AppError(
+                "forbidden",
+                "Операция доступна только преподавателю или администратору.",
+                403,
+            )
+        raise AppError("not_found", "Попытка не найдена.", 404)
+
+    require_reviewer_role(user)
+
+    if not can_review_attempt(user, attempt):
+        raise AppError("not_found", "Попытка не найдена.", 404)
+
+    return attempt
+
+
+class AttemptReviewAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, attempt_id):
+        attempt = get_reviewable_attempt(attempt_id, request.user)
+
+        if attempt.status == Attempt.Status.IN_PROGRESS:
+            raise AppError(
+                "attempt_not_submitted",
+                "Попытка ещё не сдана.",
+                409,
+            )
+
+        return Response(build_review(attempt))
+
+
+class AttemptGradeAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, attempt_id, question_id):
+        get_reviewable_attempt(attempt_id, request.user)
+
+        data = request.data
+
+        for field in ("score", "base_revision"):
+            if field not in data:
+                raise AppError(
+                    "validation_error",
+                    f"Поле {field} обязательно.",
+                    400,
+                )
+
+        grade, result = grade_answer(
+            attempt_id=attempt_id,
+            question_id=question_id,
+            reviewer=request.user,
+            score=data.get("score"),
+            comment=data.get("comment", ""),
+            base_revision=data.get("base_revision"),
+            request=request,
+        )
+
+        attempt = Attempt.objects.only("status", "event_version").get(
+            pk=attempt_id,
+        )
+
+        return Response({
+            "attempt_id": str(attempt_id),
+            "question_id": str(question_id),
+            "score": int(grade.points_awarded),
+            "max_score": int(grade.max_points),
+            "comment": grade.feedback,
+            "revision": grade.revision,
+            "attempt_status": attempt.status,
+            "result_status": result.status,
+            "earned_points": result.earned_points,
+            "total_points": result.total_points,
+        })
+
+
+class AttemptResultPublishAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, attempt_id):
+        get_reviewable_attempt(attempt_id, request.user)
+
+        result = publish_attempt_result(
+            attempt_id,
+            request.user,
+            request=request,
+        )
+
+        return Response({
+            "attempt_id": str(attempt_id),
+            "status": Attempt.Status.PUBLISHED,
+            "result_id": str(result.id),
+            "score": result.earned_points,
+            "max_score": result.total_points,
+            "percentage": result.percentage,
+            "is_passed": result.is_passed,
+            "released_at": result.released_at,
+        })
+
+
+class StudentAttemptResultAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, attempt_id):
+        user = request.user
+
+        if not user.is_active or user.role != "student":
+            raise AppError(
+                "forbidden",
+                "Доступ разрешён только студентам.",
+                403,
+            )
+
+        attempt = load_attempt(attempt_id)
+
+        if attempt is None or attempt.assignment.student_id != user.id:
+            raise AppError("not_found", "Попытка не найдена.", 404)
+
+        if attempt.status != Attempt.Status.PUBLISHED:
+            raise AppError(
+                "result_not_published",
+                "Результат ещё не опубликован.",
+                409,
+                {"status": attempt.status},
+            )
+
+        return Response(build_student_result(attempt))

@@ -1,6 +1,6 @@
 ﻿from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db.models import Prefetch, Q
-from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -9,7 +9,10 @@ from rest_framework.views import APIView
 from .presence import get_online_student_ids
 from apps.answers.models import Answer
 from apps.attempts.models import Attempt
-from apps.exams.models import Exam, ExamAssignment
+from apps.exams.models import Exam, ExamAssignment, ExamPublication
+from config.api import AppError
+
+from apps.attempts.serializers import publication_stage
 
 from .serializers import StudentAttemptMonitoringSerializer
 
@@ -31,14 +34,20 @@ class ExamMonitoringView(APIView):
                 "Only teachers and administrators can monitor exams."
             )
 
-        exam = get_object_or_404(
-            Exam.objects.select_related("owner"),
-            pk=exam_id,
-        )
+        exam = Exam.objects.select_related("owner").filter(pk=exam_id).first()
 
-        if user.role == "teacher" and exam.owner_id != user.id:
-            raise PermissionDenied(
-                "You do not have permission to monitor this exam."
+        if exam is None or (
+            user.role == "teacher" and exam.owner_id != user.id
+        ):
+            raise AppError("not_found", "Экзамен не найден.", 404)
+
+        try:
+            publication = exam.publication
+        except ExamPublication.DoesNotExist:
+            raise AppError(
+                "exam_not_published",
+                "Мониторинг доступен только для опубликованного экзамена.",
+                409,
             )
 
         assignments = (
@@ -72,6 +81,12 @@ class ExamMonitoringView(APIView):
         submitted_count = assignments.filter(
             attempt__status=Attempt.Status.SUBMITTED
         ).count()
+        graded_count = assignments.filter(
+            attempt__status=Attempt.Status.GRADED
+        ).count()
+        published_count = assignments.filter(
+            attempt__status=Attempt.Status.PUBLISHED
+        ).count()
 
         filtered_assignments = assignments
 
@@ -104,6 +119,28 @@ class ExamMonitoringView(APIView):
             else:
                 filtered_assignments = filtered_assignments.filter(
                     attempt__status=selected_status
+                )
+
+        presence = request.query_params.get("presence", "").strip()
+
+        if presence:
+            if presence not in ("online", "offline"):
+                raise ValidationError({
+                    "presence": "Invalid presence filter."
+                })
+
+            all_student_ids = list(
+                filtered_assignments.values_list("student_id", flat=True)
+            )
+            online_ids = get_online_student_ids(exam.id, all_student_ids)
+
+            if presence == "online":
+                filtered_assignments = filtered_assignments.filter(
+                    student_id__in=online_ids,
+                )
+            else:
+                filtered_assignments = filtered_assignments.exclude(
+                    student_id__in=online_ids,
                 )
 
         try:
@@ -143,7 +180,7 @@ class ExamMonitoringView(APIView):
                 for assignment in page_obj.object_list
             ],
         )
-        total_questions = exam.publication.questions.count()
+        total_questions = publication.questions.count()
         rows = []
 
         for assignment in page_obj.object_list:
@@ -184,6 +221,7 @@ class ExamMonitoringView(APIView):
 
             rows.append({
                 "assignment_id": assignment.id,
+                "attempt_id": attempt.id if attempt else None,
                 "student_id": student.id,
                 "username": student.username,
                 "first_name": student.first_name,
@@ -212,12 +250,18 @@ class ExamMonitoringView(APIView):
                 "name": exam.name,
                 "status": exam.status,
                 "total_questions": total_questions,
+                "opens_at": publication.opens_at,
+                "closes_at": publication.closes_at,
+                "stage": publication_stage(publication),
+                "server_now": timezone.now(),
             },
             "statistics": {
                 "total_students": total_students,
                 "not_started": not_started_count,
                 "in_progress": in_progress_count,
                 "submitted": submitted_count,
+                "graded": graded_count,
+                "published": published_count,
             },
             "pagination": {
                 "count": paginator.count,
